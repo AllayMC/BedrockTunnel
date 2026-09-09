@@ -5,5 +5,6 @@ public enum PacketState {
     BLOCKED,
     PAUSED,
     QUEUED,
-    DROPPED
+    DROPPED,
+    FAILED
 }

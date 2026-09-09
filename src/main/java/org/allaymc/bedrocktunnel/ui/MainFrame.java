@@ -761,7 +761,10 @@ public final class MainFrame extends JFrame {
         CaptureEntry selected = selectedEntry();
         startButton.setEnabled(!liveMode);
         stopButton.setEnabled(liveMode);
-        replayButton.setEnabled(liveMode && selected != null && selected.state() != PacketState.PAUSED && selected.state() != PacketState.QUEUED);
+        replayButton.setEnabled(liveMode && selected != null
+                && selected.state() != PacketState.PAUSED
+                && selected.state() != PacketState.QUEUED
+                && selected.state() != PacketState.FAILED);
         forwardButton.setEnabled(liveMode && paused && !pausedActionChosen);
         dropButton.setEnabled(liveMode && paused && !pausedActionChosen);
         resumeButton.setEnabled(liveMode && paused && pausedActionChosen);

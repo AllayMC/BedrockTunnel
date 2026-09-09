@@ -109,6 +109,19 @@ public final class TunnelController {
         helper.setItemDefinitions(UNKNOWN_ITEM_DEFINITIONS);
     }
 
+    private void installPacketParseCapture(Channel channel, TunnelRuntime runtime, FlowDirection direction) {
+        channel.pipeline().addBefore(
+                BedrockPacketCodec.NAME,
+                PacketParseCaptureHandler.PRE_CODEC_NAME,
+                new PacketParseCaptureHandler(this, runtime, direction, true)
+        );
+        channel.pipeline().addAfter(
+                BedrockPacketCodec.NAME,
+                PacketParseCaptureHandler.POST_CODEC_NAME,
+                new PacketParseCaptureHandler(this, runtime, direction, false)
+        );
+    }
+
     public void shutdown() {
         stopCapture();
         backgroundExecutor.shutdown();
@@ -178,6 +191,74 @@ public final class TunnelController {
             return;
         }
         handlePacket(runtime, direction, wrapper);
+    }
+
+    void handlePacketParseError(TunnelRuntime runtime, FlowDirection direction, byte[] rawBytes, Throwable cause) {
+        backgroundExecutor.execute(() -> doHandlePacketParseError(runtime, direction, rawBytes, cause));
+    }
+
+    private void doHandlePacketParseError(TunnelRuntime runtime, FlowDirection direction, byte[] rawBytes, Throwable cause) {
+        if (runtime != this.runtime || runtime.isStopping()) {
+            return;
+        }
+
+        String description = "Packet parsing failed: " + parseErrorMessage(cause);
+        CapturedPacket capturedPacket = new CapturedPacket(
+                sequenceCounter.incrementAndGet(),
+                Instant.now(),
+                System.currentTimeMillis() - runtime.startedAt().toEpochMilli(),
+                direction,
+                -1,
+                "ParseError",
+                runtime.config().codec().protocolVersion(),
+                0,
+                0,
+                0,
+                description,
+                "{\"error\":\"" + escapeJson(description) + "\",\"payloadHex\":\"" + ByteBufUtil.hexDump(rawBytes) + "\"}",
+                rawBytes
+        );
+        synchronized (stateLock) {
+            addEntryLocked(new CaptureEntry(
+                    capturedPacket,
+                    runtime.store().rawPathFor(capturedPacket.sequence()),
+                    runtime.store().jsonPathFor(capturedPacket.sequence()),
+                    PacketState.FAILED,
+                    false,
+                    false
+            ));
+        }
+        LOGGER.warn("Unable to parse {} packet", direction, cause);
+    }
+
+    private static String parseErrorMessage(Throwable cause) {
+        Throwable error = cause;
+        while (error.getCause() != null) {
+            error = error.getCause();
+        }
+        return error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+    }
+
+    private static String escapeJson(String value) {
+        StringBuilder escaped = new StringBuilder(value.length());
+        for (int index = 0; index < value.length(); index++) {
+            char character = value.charAt(index);
+            switch (character) {
+                case '\\' -> escaped.append("\\\\");
+                case '"' -> escaped.append("\\\"");
+                case '\r' -> escaped.append("\\r");
+                case '\n' -> escaped.append("\\n");
+                case '\t' -> escaped.append("\\t");
+                default -> {
+                    if (character < 0x20) {
+                        escaped.append(String.format("\\u%04x", (int) character));
+                    } else {
+                        escaped.append(character);
+                    }
+                }
+            }
+        }
+        return escaped.toString();
     }
 
     private void handlePacket(TunnelRuntime runtime, FlowDirection direction, BedrockPacketWrapper wrapper) {
@@ -279,9 +360,10 @@ public final class TunnelController {
                     protected void initPacketCodec(Channel channel) throws Exception {
                         if (runtime.config().codec().netEase()) {
                             channel.pipeline().addLast(BedrockPacketCodec.NAME, new BedrockPacketCodec_v3());
-                            return;
+                        } else {
+                            super.initPacketCodec(channel);
                         }
-                        super.initPacketCodec(channel);
+                        installPacketParseCapture(channel, runtime, FlowDirection.SERVER_TO_CLIENT);
                     }
 
                     @Override
@@ -409,9 +491,10 @@ public final class TunnelController {
                             Integer rakVersion = channel.config().getOption(RakChannelOption.RAK_PROTOCOL_VERSION);
                             if (runtime.config().codec().netEase() && rakVersion != null && rakVersion == 8) {
                                 channel.pipeline().addLast(BedrockPacketCodec.NAME, new BedrockPacketCodec_v3());
-                                return;
+                            } else {
+                                super.initPacketCodec(channel);
                             }
-                            super.initPacketCodec(channel);
+                            installPacketParseCapture(channel, runtime, FlowDirection.CLIENT_TO_SERVER);
                         }
 
                         @Override
@@ -424,6 +507,16 @@ public final class TunnelController {
                             TunnelServerSession tunnelSession = (TunnelServerSession) session;
                             TunnelServerSession current = runtime.upstreamSession();
                             if (current == null || !current.isConnected()) {
+                                if (current == null) {
+                                    try {
+                                        clearEntries();
+                                        runtime.rotateCapture();
+                                    } catch (IOException exception) {
+                                        showError("Unable to prepare the next capture session.", exception);
+                                        tunnelSession.close("Unable to prepare capture session");
+                                        return;
+                                    }
+                                }
                                 runtime.setUpstreamSession(tunnelSession);
                                 applyFallbackCodecState(tunnelSession.getPeer().getCodecHelper());
                                 tunnelSession.setPacketHandler(new UpstreamHandshakeHandler(tunnelSession, TunnelController.this, runtime));
@@ -831,15 +924,6 @@ public final class TunnelController {
                 return;
             }
             refreshHistoryList();
-        }
-
-        clearEntries();
-        try {
-            runtime.rotateCapture();
-        } catch (IOException exception) {
-            showError("Unable to prepare the next capture session.", exception);
-            doStopCapture();
-            return;
         }
 
         onEdt(() -> {
