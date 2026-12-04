@@ -637,10 +637,7 @@ public final class MainFrame extends JFrame {
     }
 
     private SupportedCodec findCodec(UserSettingsStore.CodecSelection selection) {
-        return codecs.stream()
-                .filter(codec -> codec.protocolVersion() == selection.protocolVersion() && codec.netEase() == selection.netEase())
-                .findFirst()
-                .orElse(codecs.getFirst());
+        return UserSettingsStore.matchCodec(selection, codecs);
     }
 
     private void persistSettings() {
@@ -649,7 +646,7 @@ public final class MainFrame extends JFrame {
                 parsePortOrDefault(listenPortField.getText(), 19132),
                 targetHostField.getText().trim(),
                 parsePortOrDefault(targetPortField.getText(), 19132),
-                new UserSettingsStore.CodecSelection(selectedCodec().protocolVersion(), selectedCodec().netEase()),
+                UserSettingsStore.CodecSelection.from(selectedCodec()),
                 (PacketControlMode) ruleModeBox.getSelectedItem(),
                 ruleTableModel.rulesOfType(RuleTableModel.RuleType.BLOCK),
                 ruleTableModel.rulesOfType(RuleTableModel.RuleType.BREAKPOINT),

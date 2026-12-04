@@ -62,13 +62,7 @@ public final class UserSettingsStore {
             return defaults;
         }
 
-        CodecSelection selectedCodec = loaded.selectedCodec();
-        CodecSelection codec = selectedCodec == null ? defaults.selectedCodec() : codecs.stream()
-                .filter(candidate -> candidate.protocolVersion() == selectedCodec.protocolVersion()
-                        && candidate.netEase() == selectedCodec.netEase())
-                .findFirst()
-                .map(candidate -> new CodecSelection(candidate.protocolVersion(), candidate.netEase()))
-                .orElse(defaults.selectedCodec());
+        CodecSelection codec = CodecSelection.from(matchCodec(loaded.selectedCodec(), codecs));
 
         return new Settings(
                 blankToDefault(loaded.listenHost(), defaults.listenHost()),
@@ -81,6 +75,26 @@ public final class UserSettingsStore {
                 loaded.breakpointRules(),
                 loaded.hideRules()
         );
+    }
+
+    public static SupportedCodec matchCodec(CodecSelection selectedCodec, List<SupportedCodec> codecs) {
+        if (selectedCodec == null) {
+            return codecs.getFirst();
+        }
+        if (selectedCodec.minecraftVersion() != null && !selectedCodec.minecraftVersion().isBlank()) {
+            for (SupportedCodec candidate : codecs) {
+                if (candidate.protocolVersion() == selectedCodec.protocolVersion()
+                        && candidate.netEase() == selectedCodec.netEase()
+                        && candidate.minecraftVersion().equals(selectedCodec.minecraftVersion())) {
+                    return candidate;
+                }
+            }
+        }
+        return codecs.stream()
+                .filter(candidate -> candidate.protocolVersion() == selectedCodec.protocolVersion()
+                        && candidate.netEase() == selectedCodec.netEase())
+                .findFirst()
+                .orElse(codecs.getFirst());
     }
 
     private static String blankToDefault(String value, String defaultValue) {
@@ -120,7 +134,7 @@ public final class UserSettingsStore {
                     19134,
                     "127.0.0.1",
                     19132,
-                    new CodecSelection(codec.protocolVersion(), codec.netEase()),
+                    CodecSelection.from(codec),
                     PacketControlMode.BLACKLIST,
                     List.of(),
                     List.of(),
@@ -129,6 +143,13 @@ public final class UserSettingsStore {
         }
     }
 
-    public record CodecSelection(int protocolVersion, boolean netEase) {
+    public record CodecSelection(int protocolVersion, boolean netEase, String minecraftVersion) {
+        public CodecSelection(int protocolVersion, boolean netEase) {
+            this(protocolVersion, netEase, null);
+        }
+
+        public static CodecSelection from(SupportedCodec codec) {
+            return new CodecSelection(codec.protocolVersion(), codec.netEase(), codec.minecraftVersion());
+        }
     }
 }
